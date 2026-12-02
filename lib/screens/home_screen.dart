@@ -75,6 +75,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         loadingPhoneDocs = allowed;
       });
       if (!allowed) return;
+      final wasUsingPublicFolder = Storage.isUsingPublicFolder;
+      final movedToPublicFolder = await Storage.moveToPublicFolderIfAvailable();
+      if (!wasUsingPublicFolder && movedToPublicFolder && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Scans are saved in Documents/FreeScanner.'),
+          ),
+        );
+      }
       final rows =
           await _deviceDocuments.invokeListMethod<dynamic>('listDocuments') ??
           [];

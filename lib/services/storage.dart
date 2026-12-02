@@ -1,12 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../models/scan_doc.dart';
 
-/// All data lives in the app's private folder. Nothing leaves the device.
+/// Scan pages stay on-device and use the public folder when file access is allowed.
 class Storage {
+  static const MethodChannel _deviceDocuments = MethodChannel(
+    'free_scanner/device_documents',
+  );
   static late Directory root;
+  static late Directory _privateRoot;
+  static bool get isUsingPublicFolder => root.path != _privateRoot.path;
   static List<ScanDoc> docs = [];
   static int _counter = 0;
 
@@ -14,7 +20,9 @@ class Storage {
 
   static Future<void> init() async {
     final base = await getApplicationDocumentsDirectory();
-    root = Directory(p.join(base.path, 'scans'))..createSync(recursive: true);
+    _privateRoot = Directory(p.join(base.path, 'scans'))
+      ..createSync(recursive: true);
+    root = _privateRoot;
     if (_index.existsSync()) {
       try {
         final list = jsonDecode(_index.readAsStringSync()) as List;
@@ -24,6 +32,66 @@ class Storage {
       } catch (_) {
         docs = [];
       }
+    }
+    await moveToPublicFolderIfAvailable();
+  }
+
+  static Future<bool> moveToPublicFolderIfAvailable() async {
+    try {
+      final publicPath = await _deviceDocuments.invokeMethod<String>(
+        'getPublicScansDirectory',
+      );
+      if (publicPath == null || publicPath.isEmpty) return false;
+      final publicRoot = Directory(publicPath)..createSync(recursive: true);
+      if (p.equals(root.path, publicRoot.path)) return true;
+
+      final publicIndex = File(p.join(publicRoot.path, 'index.json'));
+      if (publicIndex.existsSync()) {
+        try {
+          final saved = (jsonDecode(publicIndex.readAsStringSync()) as List)
+              .map((entry) => ScanDoc.fromJson(entry as Map<String, dynamic>))
+              .toList();
+          final savedIds = saved.map((doc) => doc.id).toSet();
+          docs = [...saved, ...docs.where((doc) => !savedIds.contains(doc.id))];
+        } catch (_) {
+          // Keep the readable index and replace a damaged public index below.
+        }
+      }
+
+      for (final doc in docs) {
+        final oldDirectory = Directory(p.join(_privateRoot.path, doc.id));
+        if (!oldDirectory.existsSync()) continue;
+        final newDirectory = Directory(p.join(publicRoot.path, doc.id))
+          ..createSync(recursive: true);
+        await for (final entity in oldDirectory.list(recursive: true)) {
+          final relative = p.relative(entity.path, from: oldDirectory.path);
+          final destination = p.join(newDirectory.path, relative);
+          if (entity is Directory) {
+            Directory(destination).createSync(recursive: true);
+          } else if (entity is File) {
+            final target = File(destination);
+            target.parent.createSync(recursive: true);
+            if (!target.existsSync()) await entity.copy(destination);
+          }
+        }
+      }
+
+      root = publicRoot;
+      await save();
+      if (_privateRoot.existsSync()) {
+        try {
+          await _privateRoot.delete(recursive: true);
+        } on FileSystemException {
+          // The public copy is now authoritative; cleanup can be retried later.
+        }
+      }
+      return true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    } on FileSystemException {
+      return false;
     }
   }
 

@@ -26,6 +26,22 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DEVICE_DOCS_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getPublicScansDirectory" -> {
+                        if (!hasPhoneFileAccess()) {
+                            result.success(null)
+                        } else try {
+                            val directory = File(
+                                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                                "FreeScanner",
+                            )
+                            if (!directory.exists() && !directory.mkdirs()) {
+                                error("Could not create Documents/FreeScanner")
+                            }
+                            result.success(directory.absolutePath)
+                        } catch (error: Exception) {
+                            result.error("scans_folder_failed", "Could not prepare Documents/FreeScanner", error.message)
+                        }
+                    }
                     "viewPdf" -> {
                         val path = call.argument<String>("path")
                         if (path == null) result.error("missing_path", "PDF path is required", null)
